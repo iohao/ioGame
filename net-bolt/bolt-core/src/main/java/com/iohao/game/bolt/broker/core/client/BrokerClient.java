@@ -160,13 +160,21 @@ public class BrokerClient implements BrokerClientContext, GroupWith, AttrOptionD
         }
     }
 
-    private BrokerClientItem next() {
-        return this.brokerClientManager.next();
+    private BrokerClientItem next() throws RemotingException {
+        if (brokerClientManager == null) {
+            throw new RemotingException("游戏网关客户端尚未初始化");
+        }
+        return this.brokerClientManager.requireNext();
     }
 
+    /** @throws IllegalStateException 没有可用的游戏网关 */
     @Override
     public CommunicationAggregationContext getCommunicationAggregationContext() {
-        return this.brokerClientManager.next();
+        try {
+            return next();
+        } catch (RemotingException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
     }
 
     public <T> T invokeSync(final Object request, final int timeoutMillis) throws RemotingException, InterruptedException {

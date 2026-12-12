@@ -20,6 +20,7 @@ package com.iohao.game.bolt.broker.core.client;
 
 import com.alipay.remoting.ConnectionEventProcessor;
 import com.alipay.remoting.ConnectionEventType;
+import com.alipay.remoting.exception.RemotingException;
 import com.alipay.remoting.rpc.protocol.UserProcessor;
 import com.iohao.game.action.skeleton.core.BarSkeleton;
 import com.iohao.game.bolt.broker.core.common.IoGameGlobalConfig;
@@ -69,12 +70,12 @@ public final class BrokerClientManager {
     /** 元素选择器生产工厂 */
     ElementSelectorFactory<BrokerClientItem> elementSelectorFactory = ElementSelector::of;
     /** BrokerClientItem 元素选择器 */
-    ElementSelector<BrokerClientItem> elementSelector;
+    volatile ElementSelector<BrokerClientItem> elementSelector;
     /** 消息发送超时时间 */
     int timeoutMillis;
     BrokerClient brokerClient;
 
-    BrokerClientItem brokerClientItemWith;
+    volatile BrokerClientItem brokerClientItemWith;
 
     public void init() {
         this.elementSelector = elementSelectorFactory.createElementSelector(Collections.emptyList());
@@ -100,27 +101,48 @@ public final class BrokerClientManager {
                 .map(Supplier::get)
                 .forEach(brokerClientItem::registerUserProcessor);
 
-        // 初始化
-        brokerClientItem.startup();
-
+        // 先记录待连接的节点，避免启动结束后把已断开的节点重新加入。
         register(brokerClientItem);
+        brokerClientItem.startup();
     }
 
-    public void register(BrokerClientItem brokerClientItem) {
+    public synchronized void register(BrokerClientItem brokerClientItem) {
         String address = brokerClientItem.getAddress();
-        // 添加映射关系
-        this.brokerClientItemMap.put(address, brokerClientItem);
+        var previous = this.brokerClientItemMap.put(address, brokerClientItem);
+        if (brokerClientItem.isLocal()) {
+            brokerClientItemWith = brokerClientItem;
+        } else if (previous != null && previous == brokerClientItemWith) {
+            brokerClientItemWith = null;
+        }
         // 生成负载对象
         this.resetSelector();
     }
 
     public void remove(String address) {
+        var item = brokerClientItemMap.get(address);
+        if (item != null) {
+            remove(item);
+        }
+    }
+
+    public void remove(BrokerClientItem brokerClientItem) {
+        synchronized (brokerClientItem) {
+            brokerClientItem.setConnection(null);
+            removeItem(brokerClientItem);
+        }
+    }
+
+    private synchronized void removeItem(BrokerClientItem item) {
+        String address = item.getAddress();
+        if (!brokerClientItemMap.remove(address, item)) {
+            return;
+        }
+        if (brokerClientItemWith == item) {
+            brokerClientItemWith = null;
+        }
         if (IoGameGlobalConfig.openLog) {
             log.info("broker （游戏网关）的机器减少了 address : {}", address);
         }
-
-        // 移除
-        this.brokerClientItemMap.remove(address);
 
         // 生成负载对象
         this.resetSelector();
@@ -132,13 +154,7 @@ public final class BrokerClientManager {
         }
     }
 
-    public void remove(BrokerClientItem brokerClientItem) {
-        this.remove(brokerClientItem.getAddress());
-        brokerClientItem.setStatus(BrokerClientItem.Status.DISCONNECT);
-        this.resetSelector();
-    }
-
-    void resetSelector() {
+    private void resetSelector() {
         // 生成负载对象；注意，这个 List 是不支持序列化的
         List<BrokerClientItem> brokerClientItems = brokerClientItemMap.values()
                 .stream()
@@ -161,11 +177,33 @@ public final class BrokerClientManager {
     }
 
     public BrokerClientItem next() {
-        if (Objects.nonNull(this.brokerClientItemWith)) {
-            return this.brokerClientItemWith;
+        var local = brokerClientItemWith;
+        if (local != null && local.isAvailable()) {
+            return local;
         }
 
-        return elementSelector.next();
+        var selector = elementSelector;
+        var item = selector == null ? null : selector.next();
+        if (item == null || item.isAvailable()) {
+            return item;
+        }
+
+        // 通道已关闭但 CLOSE 尚在排队时，尝试选择其余的网关。
+        for (int i = 1, size = brokerClientItemMap.size(); i < size; i++) {
+            item = selector.next();
+            if (item == null || item.isAvailable()) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    BrokerClientItem requireNext() throws RemotingException {
+        var item = next();
+        if (item == null) {
+            throw new RemotingException("没有可用的游戏网关");
+        }
+        return item;
     }
 
     public List<BrokerClientItem> listBrokerClientItem() {

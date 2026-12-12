@@ -70,8 +70,12 @@ public class CloseConnectEventClientProcessor implements ConnectionEventProcesso
         BrokerClient brokerClient = brokerClientItem.getBrokerClient();
         BrokerClientManager brokerClientManager = brokerClient.getBrokerClientManager();
 
-        //  在集群时，需要移除与当前 broker （游戏网关）连接的 brokerClientItem
-        brokerClientManager.remove(brokerClientItem);
+        synchronized (brokerClientItem) {
+            // 旧连接的 CLOSE 可能晚于新连接的模块请求。
+            if (brokerClientItem.getConnection() == conn) {
+                brokerClientManager.remove(brokerClientItem);
+            }
+        }
 
         if (IoGameGlobalConfig.openLog) {
             log.info("网关断开 ConnectionEventType:【{}】 remoteAddress:【{}】，网关连接数量:【{}】",

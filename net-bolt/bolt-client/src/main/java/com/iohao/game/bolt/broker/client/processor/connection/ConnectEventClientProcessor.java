@@ -71,14 +71,20 @@ public class ConnectEventClientProcessor implements ConnectionEventProcessor, Br
         connectTimes.incrementAndGet();
         latch.countDown();
 
-        // 设置连接
-        brokerClientItem.setConnection(conn);
         count.increment();
 
         BrokerClient brokerClient = brokerClientItem.getBrokerClient();
         BrokerClientManager brokerClientManager = brokerClient.getBrokerClientManager();
-        // 重连
-        brokerClientManager.register(brokerClientItem);
+        synchronized (brokerClientItem) {
+            if (!conn.isFine()) {
+                return;
+            }
+            // 模块请求可能已经先于 CONNECT 完成注册。
+            if (brokerClientItem.getConnection() != conn) {
+                brokerClientItem.setConnection(conn);
+                brokerClientManager.register(brokerClientItem);
+            }
+        }
 
         if (IoGameGlobalConfig.openLog) {
             String gameBrokerServerConnectionAmount = Bundle.getMessage(MessageKey.gameBrokerServerConnectionAmount);

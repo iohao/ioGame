@@ -38,10 +38,10 @@ import com.iohao.game.action.skeleton.protocol.external.ResponseCollectExternalM
 import com.iohao.game.action.skeleton.pulse.Pulses;
 import com.iohao.game.action.skeleton.pulse.core.consumer.PulseConsumers;
 import com.iohao.game.action.skeleton.pulse.core.producer.PulseProducers;
+import com.iohao.game.action.skeleton.toy.IoGameBanner;
 import com.iohao.game.bolt.broker.core.aware.*;
 import com.iohao.game.bolt.broker.core.common.IoGameGlobalConfig;
 import com.iohao.game.bolt.broker.core.message.BrokerClientItemConnectMessage;
-import com.iohao.game.bolt.broker.core.message.BrokerClientModuleMessage;
 import com.iohao.game.bolt.broker.core.message.InnerModuleMessage;
 import com.iohao.game.bolt.broker.core.message.InnerModuleVoidMessage;
 import com.iohao.game.common.kit.CollKit;
@@ -54,12 +54,9 @@ import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
-import java.net.UnknownHostException;
-import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -89,7 +86,7 @@ public class BrokerClientItem implements CommunicationAggregationContext, AwareI
     final Broadcast broadcast = new Broadcast(this);
 
     /** 与 broker 通信的连接 */
-    Connection connection;
+    volatile Connection connection;
     /** ip:port */
     String address;
     /** 消息发送超时时间 */
@@ -99,12 +96,11 @@ public class BrokerClientItem implements CommunicationAggregationContext, AwareI
     /** broker 的 client */
     BrokerClient brokerClient;
 
-    Status status = Status.DISCONNECT;
+    volatile Status status = Status.DISCONNECT;
     /** aware 注入扩展 */
     AwareInject awareInject;
     int brokerServerWithNo;
 
-    // ================== 重试相关字段 ==================
     /** 重试任务的唯一标识（实例级别） */
     private final String retryTaskId;
     /** 最大重试次数,默认0不重试,-1无限重试 */
@@ -112,23 +108,47 @@ public class BrokerClientItem implements CommunicationAggregationContext, AwareI
     /** 重试间隔（毫秒） 默认30秒*/
     private long retryDelayMillis = IoGameGlobalConfig.retryDelayMillis;
     /** 当前重试次数 */
-    private int retryCount = 0;
+    private volatile int retryCount;
     /** 是否正在重试中（防止并发触发） */
     private final AtomicBoolean isRetrying = new AtomicBoolean(false);
-    // ====================================================
 
     public BrokerClientItem(String address) {
+        this(address, new RpcClient());
+    }
+
+    BrokerClientItem(String address, RpcClient rpcClient) {
         this.address = address;
         // 使用 address + 实例哈希码 作为唯一标识，确保多实例不冲突
         this.retryTaskId = "broker_reconnect_" + address + "_" + System.identityHashCode(this);
-        this.rpcClient = new RpcClient();
+        this.rpcClient = rpcClient;
         // 重连选项
         rpcClient.option(BoltClientOption.CONN_RECONNECT_SWITCH, true);
         rpcClient.option(BoltClientOption.CONN_MONITOR_SWITCH, true);
     }
 
+    boolean isLocal() {
+        return status == Status.ACTIVE && brokerServerWithNo != 0 && brokerServerWithNo == brokerClient.getWithNo();
+    }
+
+    boolean isAvailable() {
+        return availableConnection() != null;
+    }
+
+    private Connection availableConnection() {
+        var current = connection;
+        return current != null && status == Status.ACTIVE && current.isFine() ? current : null;
+    }
+
+    private Connection activeConnection() throws RemotingException {
+        var current = availableConnection();
+        if (current == null) {
+            throw new RemotingException("游戏网关不可用: " + address);
+        }
+        return current;
+    }
+
     public Object invokeSync(final Object request, final int timeoutMillis) throws RemotingException, InterruptedException {
-        return rpcClient.invokeSync(connection, request, timeoutMillis);
+        return rpcClient.invokeSync(activeConnection(), request, timeoutMillis);
     }
 
     public Object invokeSync(final Object request) throws RemotingException, InterruptedException {
@@ -136,11 +156,11 @@ public class BrokerClientItem implements CommunicationAggregationContext, AwareI
     }
 
     public void oneway(final Object request) throws RemotingException {
-        this.rpcClient.oneway(connection, request);
+        this.rpcClient.oneway(activeConnection(), request);
     }
 
     void invokeWithCallback(Object request) throws RemotingException {
-        this.rpcClient.invokeWithCallback(connection, request, null, timeoutMillis);
+        this.rpcClient.invokeWithCallback(activeConnection(), request, null, timeoutMillis);
     }
 
     @Override
@@ -302,148 +322,113 @@ public class BrokerClientItem implements CommunicationAggregationContext, AwareI
 
     private void internalOneway(Object responseObject) {
         try {
-            rpcClient.oneway(connection, responseObject);
+            oneway(responseObject);
         } catch (RemotingException e) {
             log.error(e.getMessage(), e);
         }
     }
 
-    // ================== 核心修改：替换原有 startup / send / registerToBroker ==================
     /**
-     * 注册到网关（保持 public，供外部调用）
-     * <p>
-     * 此方法只执行注册逻辑，不触发重试。
-     * 外部调用时（如网关请求），不触发重试，由外部决定是否重试。
-     * @return true 注册成功，false 注册失败
+     * CONNECT 事件与网关的模块请求可能乱序到达。同一连接只初始化一次。
      */
-    public boolean registerToBroker() {
-        try {
-            BrokerClientModuleMessage brokerClientModuleMessage = this.brokerClient.getBrokerClientModuleMessage();
-            this.rpcClient.oneway(address, brokerClientModuleMessage);
+    public synchronized BrokerClientItem setConnection(Connection connection) {
+        if (connection == null || this.connection != connection) {
+            this.status = Status.DISCONNECT;
+            this.connection = connection;
+            this.brokerServerWithNo = 0;
+            cancelRetry();
+        }
+        return this;
+    }
 
-            TimeUnit.MILLISECONDS.sleep(100);
-            this.brokerClient.getBrokerClientManager().resetSelector();
-            this.barSkeleton.getRunners().onStartAfter();
-            this.with();
-
-            log.info("逻辑服注册网关成功: {}", address);
-            return true;
-        } catch (RemotingException | InterruptedException e) {
-            log.error("注册网关失败: {}", address, e);
-            // 注意：外部调用时（如 Processor），不触发重试，仅记录日志
-            // 内部调用时（如 tryConnect），由调用方负责重试
+    /**
+     * 在发来模块请求的连接上注册。只有模块信息发送成功后才允许选择该节点。
+     *
+     * @return true 已注册，false 当前连接不可用或发送失败
+     */
+    public synchronized boolean registerToBroker() {
+        if (connection == null || !connection.isFine()) {
             return false;
         }
-    }
-
-    /**
-     * 启动客户端（非阻塞）
-     * <p>
-     * 首次尝试连接，若失败则通过 DelayTaskKit 自动重试，直到成功或达到最大重试次数。
-     * 解决了 DNS 临时失效、网关未启动等场景下的连接恢复问题。
-     */
-    public void startup() {
-        this.rpcClient.startup();
-        // 首次尝试连接（非阻塞）
-        this.tryConnect();
-    }
-
-    /**
-     * 尝试连接网关（内部方法）
-     * <p>
-     * 发送握手消息，成功后调用 registerToBroker()，若失败则调度重试
-     */
-    private void tryConnect() {
-        if (this.status == Status.ACTIVE) {
-            return;
-        }
-
-        if (!isRetrying.compareAndSet(false, true)) {
-            log.debug("已有重试任务进行中，忽略本次触发");
-            return;
+        if (status == Status.ACTIVE) {
+            return true;
         }
 
         try {
-            // 1. 发送连接握手消息（原 send 逻辑）
-            var message = new BrokerClientItemConnectMessage();
-            this.rpcClient.oneway(address, message);
+            rpcClient.oneway(connection, brokerClient.getBrokerClientModuleMessage());
+        } catch (RemotingException | RuntimeException e) {
+            scheduleRetry(e);
+            return false;
+        }
 
-            // 2. 连接成功，执行注册
-            log.info("网关连接成功: {}", address);
-            this.status = Status.ACTIVE;
-            // 直接调用 public 方法注册
-            // 如果注册失败，回退状态并触发重试
-            if (!this.registerToBroker()) {
-                this.status = Status.DISCONNECT;
-                isRetrying.set(false);//先释放锁，再调度重试
-                this.scheduleRetry(new RemotingException("注册失败"));
-                return;
+        cancelRetry();
+        retryCount = 0;
+        status = Status.ACTIVE;
+        brokerClient.getBrokerClientManager().register(this);
+        barSkeleton.getRunners().onStartAfter();
+        IoGameBanner.me().countDown();
+        log.info("逻辑服注册网关成功: {}", address);
+        return true;
+    }
+
+    /** 启动客户端，首次连接失败时按配置重试。 */
+    public void startup() {
+        rpcClient.startup();
+        tryConnect();
+    }
+
+    private void tryConnect() {
+        if (connection != null || !isRetrying.compareAndSet(false, true)) {
+            return;
+        }
+
+        // 仅触发建连。首次连接和 Bolt 自动重连均由网关请求模块信息。
+        try {
+            rpcClient.oneway(address, new BrokerClientItemConnectMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("连接网关被中断: {}", address, e);
+        } catch (RemotingException | RuntimeException e) {
+            synchronized (this) {
+                if (connection == null) {
+                    scheduleRetry(e);
+                }
             }
-            // 重置重试计数
-            retryCount = 0;
+        } finally {
             isRetrying.set(false);
-
-        } catch (RemotingException | InterruptedException e) {
-            // 连接失败（握手失败），释放锁并调度重试
-            isRetrying.set(false);
-            // 注意：如果是因为注册失败导致异常，这里也会重试，但由于 registerToBroker 内部捕获了异常，不会向外抛出
-            // 所以这里捕获的主要是握手异常（如连接被拒绝、DNS 解析失败等）
-            this.scheduleRetry(e);
-        } catch (Exception e) {
-            isRetrying.set(false);
-            log.error("连接网关时发生未知异常，将重试", e);
-            this.scheduleRetry(e);
         }
     }
 
-    /**
-     * 使用 DelayTaskKit 调度下一次重试
-     */
-    private void scheduleRetry(Exception e) {
-        // 检查是否达到最大重试次数（-1 表示无限重试）
+    private void scheduleRetry(Exception error) {
         if (maxRetryCount != -1 && retryCount >= maxRetryCount) {
-            log.error("重试次数已达上限 ({}), 放弃连接: {}", maxRetryCount, address);
+            log.error("网关重试次数已达上限 ({}): {}", maxRetryCount, address, error);
             return;
         }
 
         retryCount++;
-        // 创建延时任务，覆盖之前的同名任务
-        DelayTaskKit.of(retryTaskId, () -> {
-            log.info("执行第 {} 次重试，连接网关: {}", retryCount, address);
-            // 递归调用 tryConnect 进行重试
-            this.tryConnect();
-        }).plusTime(Duration.ofMillis(retryDelayMillis)).task();
-
-        // 日志记录（区分 DNS 错误和其他错误）
-        if (e.getCause() instanceof UnknownHostException) {
-            log.warn("DNS解析失败 ({}), {} 秒后重试 (第 {} 次)",
-                    address, retryDelayMillis / 1000, retryCount);
-        } else {
-            log.warn("连接网关失败 ({}), {} 秒后重试 (第 {} 次): {}",
-                    address, retryDelayMillis / 1000, retryCount, e.getMessage());
-        }
+        log.warn("网关{}失败: {}, {} 毫秒后第 {} 次重试: {}",
+                connection == null ? "连接" : "注册", address, retryDelayMillis, retryCount, error.getMessage());
+        Connection expected = connection;
+        DelayTaskKit.of(retryTaskId, () -> retry(expected)).plusTimeMillis(retryDelayMillis).task();
     }
 
-    /**
-     * 取消重试任务（可在应用关闭时调用）
-     */
-    public void cancelRetry() {
-        DelayTaskKit.cancel(retryTaskId);
-        isRetrying.set(false);
-        log.info("已取消网关重连任务: {}", address);
-    }
-
-
-    private void with() {
-        int withNo = this.brokerClient.getWithNo();
-
-        if (withNo == 0 || withNo != this.brokerServerWithNo) {
-            this.brokerServerWithNo = 0;
+    private void retry(Connection expected) {
+        if (expected == null) {
+            tryConnect();
             return;
         }
+        // 连接已被替换时，不能拿新连接重放旧连接的注册任务。
+        synchronized (this) {
+            if (connection == expected) {
+                registerToBroker();
+            }
+        }
+    }
 
-        // 连接与当前 brokerClientItem 是同一个进程的。
-        BrokerClientManager manager = brokerClient.getBrokerClientManager();
-        manager.setBrokerClientItemWith(this);
+    /** 取消重试任务（可在应用关闭时调用）。 */
+    public synchronized void cancelRetry() {
+        if (retryCount > 0) {
+            DelayTaskKit.cancel(retryTaskId);
+        }
     }
 }

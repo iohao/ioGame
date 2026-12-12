@@ -21,7 +21,6 @@ package com.iohao.game.bolt.broker.client.processor;
 import com.alipay.remoting.AsyncContext;
 import com.alipay.remoting.BizContext;
 import com.alipay.remoting.rpc.protocol.AsyncUserProcessor;
-import com.iohao.game.action.skeleton.toy.IoGameBanner;
 import com.iohao.game.bolt.broker.core.aware.BrokerClientItemAware;
 import com.iohao.game.bolt.broker.core.client.BrokerClient;
 import com.iohao.game.bolt.broker.core.client.BrokerClientItem;
@@ -54,18 +53,23 @@ public class RequestBrokerClientModuleMessageClientProcessor extends AsyncUserPr
             log.info("bizCtx.getRemoteAddress() : {}", bizCtx.getRemoteAddress());
         }
 
-        int withNo = request.getWithNo();
-        this.brokerClientItem.setBrokerServerWithNo(withNo);
-        // 客户端服务器注册到游戏网关服
-        this.brokerClientItem.registerToBroker();
+        var connection = bizCtx.getConnection();
+        synchronized (brokerClientItem) {
+            if (!connection.isFine()) {
+                return;
+            }
+            brokerClientItem.setConnection(connection);
+            brokerClientItem.setBrokerServerWithNo(request.getWithNo());
+            if (!brokerClientItem.registerToBroker()) {
+                return;
+            }
+        }
 
         if (IoGameGlobalConfig.requestResponseLog) {
             BrokerClient brokerClient = brokerClientItem.getBrokerClient();
             BrokerClientManager brokerClientManager = brokerClient.getBrokerClientManager();
             log.info("brokerClientItems : {}", brokerClientManager.countActiveItem());
         }
-
-        IoGameBanner.me().countDown();
     }
 
     @Override
