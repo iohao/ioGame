@@ -23,7 +23,6 @@ import com.iohao.game.common.consts.IoGameLogName;
 import com.iohao.game.common.kit.NetworkKit;
 import io.scalecube.cluster.Cluster;
 import io.scalecube.cluster.ClusterImpl;
-import io.scalecube.net.Address;
 import io.scalecube.transport.netty.tcp.TcpTransportFactory;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -83,9 +82,6 @@ public final class BrokerClusterManager {
         this.name = String.format("ioGameCluster-%d-%d-%s", port, gossipListenPort, localIp);
         this.messageHandler = new BrokerClusterMessageHandler(name, localBroker, clusterMessageListener);
 
-        // 种子节点地址
-        List<Address> seedMemberAddress = this.listSeedMemberAddress();
-
         this.cluster = new ClusterImpl()
                 .config(options -> options
                         .memberAlias(name)
@@ -97,7 +93,7 @@ public final class BrokerClusterManager {
                 // 种子成员地址
                 .membership(membershipConfig -> membershipConfig
                         // 种子节点地址
-                        .seedMembers(seedMemberAddress)
+                        .seedMembers(seedAddress)
                         // 时间间隔
                         .syncInterval(5_000)
                 )
@@ -122,12 +118,5 @@ public final class BrokerClusterManager {
                 .setPort(this.port)
                 .setBrokerAddress(brokerAddress)
                 .setClusterAddress(clusterAddress);
-    }
-
-    private List<Address> listSeedMemberAddress() {
-        return this.seedAddress
-                .stream()
-                .map(Address::from)
-                .toList();
     }
 }

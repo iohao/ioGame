@@ -24,9 +24,6 @@ rebel.xml
 *.ear
 *.zip
 
-# tcp 与前端通讯的 api
-tcp-api/
-
 # gradle #
 build/
 .gradle/
@@ -87,4 +84,5 @@ hs_err_pid*
 /target/
 
 doc_game.txt
-.claude
+
+AGENTS.md

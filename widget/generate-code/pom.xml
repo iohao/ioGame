@@ -30,7 +30,7 @@
         <dependency>
             <groupId>com.ibeetl</groupId>
             <artifactId>beetl</artifactId>
-            <version>3.17.0.RELEASE</version>
+            <version>3.21.2.RELEASE</version>
         </dependency>
     </dependencies>
 </project>

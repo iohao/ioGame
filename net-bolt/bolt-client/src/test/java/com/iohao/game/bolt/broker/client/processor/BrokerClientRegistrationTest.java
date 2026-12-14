@@ -22,6 +22,7 @@ import com.alipay.remoting.AsyncContext;
 import com.alipay.remoting.BizContext;
 import com.alipay.remoting.Connection;
 import com.alipay.remoting.ConnectionEventType;
+import com.alipay.remoting.config.BoltServerOption;
 import com.alipay.remoting.rpc.RpcServer;
 import com.alipay.remoting.rpc.protocol.AsyncUserProcessor;
 import com.iohao.game.action.skeleton.core.BarSkeleton;
@@ -49,6 +50,8 @@ public class BrokerClientRegistrationTest {
 
     private RpcServer startBroker(int port) {
         var server = new RpcServer("127.0.0.1", port, true);
+        // 重启时复用同一端口，等待旧服务释放监听套接字。
+        server.option(BoltServerOption.SERVER_SYNC_STOP, true);
         server.addConnectionEventProcessor(ConnectionEventType.CONNECT, (address, conn) -> connections.add(conn));
         server.registerUserProcessor(new AsyncUserProcessor<BrokerClientModuleMessage>() {
             @Override
@@ -127,7 +130,9 @@ public class BrokerClientRegistrationTest {
                 item.getRpcClient().shutdown();
             }
         } finally {
-            server.shutdown();
+            if (server.isStarted()) {
+                server.shutdown();
+            }
         }
     }
 }

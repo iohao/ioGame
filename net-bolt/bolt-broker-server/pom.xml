@@ -15,7 +15,7 @@
 
     <properties>
         <!-- https://mvnrepository.com/artifact/io.scalecube/scalecube-transport-netty -->
-        <scalecube.version>2.6.17</scalecube.version>
+        <scalecube.version>2.7.14</scalecube.version>
     </properties>
 
     <dependencies>
@@ -49,11 +49,17 @@
             </exclusions>
         </dependency>
 
+        <!-- 与 Reactor Netty 对齐，避免 ScaleCube 传递引入较旧的 Reactor Core -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>3.9.0</version>
+        </dependency>
         <dependency>
             <groupId>io.projectreactor.netty</groupId>
             <artifactId>reactor-netty</artifactId>
             <!-- https://mvnrepository.com/artifact/io.projectreactor.netty/reactor-netty -->
-            <version>1.2.7</version>
+            <version>1.4.0</version>
         </dependency>
 
     </dependencies>

@@ -23,8 +23,10 @@ import ch.qos.logback.classic.joran.JoranConfigurator;
 import ch.qos.logback.classic.util.ContextInitializer;
 import ch.qos.logback.classic.util.LogbackMDCAdapter;
 import ch.qos.logback.core.joran.spi.JoranException;
+import com.alipay.sofa.common.log.LogSpace;
 import com.alipay.sofa.common.log.SpaceInfo;
 import com.alipay.sofa.common.log.adapter.level.AdapterLevel;
+import com.alipay.sofa.common.space.SpaceId;
 import com.iohao.game.common.kit.exception.CommonIllegalArgumentException;
 import com.iohao.game.common.kit.exception.ThrowKit;
 import org.slf4j.Logger;
@@ -42,8 +44,12 @@ import java.net.URL;
  * @date 2024-01-07
  */
 public class LoggerSpaceFactory4LogbackBuilder extends AbstractLoggerSpaceFactoryBuilder {
-    public LoggerSpaceFactory4LogbackBuilder(SpaceInfo spaceInfo) {
-        super(spaceInfo);
+    public LoggerSpaceFactory4LogbackBuilder(SpaceId spaceId, SpaceInfo spaceInfo) {
+        super(spaceId, spaceInfo);
+    }
+
+    public LoggerSpaceFactory4LogbackBuilder(SpaceId spaceId, LogSpace logSpace) {
+        super(spaceId, logSpace);
     }
 
     @Override

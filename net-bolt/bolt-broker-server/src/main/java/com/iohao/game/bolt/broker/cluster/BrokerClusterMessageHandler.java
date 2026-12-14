@@ -21,12 +21,12 @@ package com.iohao.game.bolt.broker.cluster;
 import com.iohao.game.bolt.broker.core.message.BrokerClusterMessage;
 import com.iohao.game.bolt.broker.core.message.BrokerMessage;
 import com.iohao.game.common.consts.IoGameLogName;
+import com.iohao.game.common.kit.NetworkKit;
 import io.scalecube.cluster.Cluster;
 import io.scalecube.cluster.ClusterMessageHandler;
 import io.scalecube.cluster.Member;
 import io.scalecube.cluster.membership.MembershipEvent;
 import io.scalecube.cluster.transport.api.Message;
-import io.scalecube.net.Address;
 import lombok.extern.slf4j.Slf4j;
 import org.jctools.maps.NonBlockingHashMap;
 import reactor.core.publisher.Sinks;
@@ -95,10 +95,9 @@ final class BrokerClusterMessageHandler implements ClusterMessageHandler, Functi
             optional.ifPresent(metadata -> {
                 Broker memberBroker = metadata.getLocalBroker();
 
-                Address address = member.address();
-
-                Broker theBroker = new Broker(address.host())
-                        .setClusterAddress(address.toString())
+                String address = member.address();
+                Broker theBroker = new Broker(NetworkKit.getHost(address))
+                        .setClusterAddress(address)
                         .setId(memberBroker.getId())
                         .setPort(memberBroker.getPort())
                         .setBrokerAddress(memberBroker.getBrokerAddress());
